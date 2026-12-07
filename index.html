@@ -242,7 +242,7 @@ async function open(port){
  readLoop();for(const m of [0x0b]){await send(0,m);await wait(160)}
  startPoll();
 }
-$('#con').onclick=async()=>{if(S.port){await close();return}
+$('#con').onclick=async()=>{clearTimeout(reT);if(S.port){manual=true;await close();return}manual=false;
  try{await open(await navigator.serial.requestPort({allowedBluetoothServiceClassIds:[SPP]}))}catch(e){log('No se pudo conectar: '+e.message,'er');toast(e.message&&e.message.length<90?e.message:'No se pudo conectar');S.port=null}};
 async function close(){stopPoll();try{S.r&&await S.r.cancel()}catch(e){}try{S.w&&S.w.releaseLock()}catch(e){}try{await S.port.close()}catch(e){}
  S.port=S.w=S.r=null;$('#pill').classList.remove('ok');$('#pill span').textContent='Desconectado';$('#con').textContent='Conectar al equipo';$('#con').classList.add('on');$('#sync').textContent='sin conexión';log('Desconectado')}
@@ -255,7 +255,7 @@ function parse(){for(;;){let i=-1;for(let k=0;k<S.buf.length-1;k++)if(S.buf[k]==
  if(((-(n+p.reduce((x,y)=>x+y,0)))&0xff)!==f[5+n]){log('Checksum inválido '+f.map(hx).join(' '),'er');continue}
  handle(f[2],f[3],p,f)}}
 function handle(a,b,p,f){S.last=Date.now();let note='',q=false,known=true;
- if(a===0&&b===0x02){send(0,0x02,[],true);note='watchdog';q=true}
+ if(a===0&&b===0x02){if(!window.__XB_APK)send(0,0x02,[],true);note='watchdog';q=true}
  else if(a===0&&b===0x0b){if(S.fn!==p[0])setTimeout(readAll,200);S.fn=p[0];note='función '+fnName(p[0]);ui()}
  else if(a===0&&b===0x07){note='almacenamiento';q=true}
  else if(a!==0&&a!==0x0d&&b===0x02&&p.length>=2){S.max=p[0]||40;S.vol=p[1];note='volumen '+p[1]+'/'+p[0];q=true;ui()}
@@ -276,7 +276,10 @@ async function readAll(){const c=S.fn;for(const x of [[0x1f,2]]){await send(c,x[
 let pollT=null;
 function startPoll(){stopPoll();readAll();pollT=null}
 function stopPoll(){clearInterval(pollT)}
-if(navigator.serial)navigator.serial.addEventListener('disconnect',()=>{if(S.port){log('El equipo se desconectó','er');close()}});
+let manual=false,reT=null;
+async function autoRe(p,n=0){clearTimeout(reT);if(manual||S.port)return;if(n>=40){log('No pude reconectar. Tocá «Conectar al equipo».','er');return}
+ $('#pill span').textContent='Reconectando…';reT=setTimeout(async()=>{if(manual||S.port)return;try{await open(p);log('Reconectado','nt')}catch(e){S.port=null;autoRe(p,n+1)}},n<5?2500:6000)}
+if(navigator.serial)navigator.serial.addEventListener('disconnect',()=>{if(S.port){const p=S.port;log('El equipo se desconectó: reconectando sola…','er');close().then(()=>autoRe(p))}});
 let dragging=false,vt=null;
 function setVol(v,now){v=Math.max(0,Math.min(cap,Math.min(S.max,Math.round(v))));if(S.vol!==null&&v===S.vol&&!now)return;S.vol=v;ui();clearTimeout(vt);vt=setTimeout(()=>send(S.fn,0x02,[S.max,v]),now?0:70)}
 const dial=$('#dial');
