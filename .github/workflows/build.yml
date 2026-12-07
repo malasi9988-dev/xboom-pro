@@ -1,0 +1,48 @@
+name: Construir APK
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  apk:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Descomprimir proyecto
+        run: |
+          unzip -o proyecto.zip -d .
+          ls -la
+
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '8.9'
+
+      - name: Compilar APK
+        run: gradle assembleRelease --no-daemon --stacktrace
+
+      - name: Preparar archivo
+        run: cp app/build/outputs/apk/release/app-release.apk XBOOM-Pro.apk
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: XBOOM-Pro-apk
+          path: XBOOM-Pro.apk
+
+      - name: Publicar descarga
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: v1.0.${{ github.run_number }}
+          name: XBOOM Pro ${{ github.run_number }}
+          files: XBOOM-Pro.apk
+          make_latest: true
