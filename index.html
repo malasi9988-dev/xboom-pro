@@ -190,7 +190,8 @@ function endRead(){if(waiter){var w=waiter;waiter=null;w({value:undefined,done:t
 window.__xbEvt=function(t,m){
  if(t==='open'&&pend){pend.ok();pend=null}
  else if(t==='error'&&pend){pend.ko(new Error(m||'No se pudo conectar'));pend=null}
- else if(t==='closed'){endRead();if(cur&&cur._open){cur._open=false;var p=cur;L.disconnect.forEach(function(f){try{f({target:p})}catch(e){}})}}
+ else if(t==='relink'||t==='relinked'){if(window.__xbLink)window.__xbLink(t,m)}
+ else if(t==='closed'){endRead();if(cur&&cur._open){cur._open=false;var p=cur;L.disconnect.forEach(function(f){try{f({target:p,reason:m||''})}catch(e){}})}}
 };
 function Port(d){this.d=d;this._open=false}
 Port.prototype.getInfo=function(){return{bluetoothServiceClassId:SPP,name:this.d.name}};
@@ -232,16 +233,25 @@ const mName=m=>(MODES[m]||['Modo '+m])[0];
 const S={port:null,w:null,r:null,buf:[],fn:0x07,max:40,vol:null,mute:false,mode:null,sup:store.get('sup',null),eq:[0,0,0],eqMin:-5,eqMax:5,sleep:null,hist:[],last:0};
 let cap=store.get('cap',32),favs=store.get('favs',[]),scenes=store.get('scenes',[]);
 const unknown=new Map();let logQuiet=true;
-function log(t,c,q){if(q&&logQuiet)return;const l=$('#lg');if(!l)return;const d=document.createElement('div');d.className=c||'nt';d.textContent=new Date().toLocaleTimeString()+'  '+t;l.appendChild(d);if(l.childElementCount>800)l.firstChild.remove();l.scrollTop=l.scrollHeight}
+const ST=new Map(),TR={tx:0,rx:0,txF:0,rxF:0,wd:0,t0:Date.now(),win:[]},HIST=store.get('hist',[]);let histT=null;
+const ts=()=>{const d=new Date();return d.toLocaleTimeString()+'.'+String(d.getMilliseconds()).padStart(3,'0')};
+function log(t,c,q){const line=ts()+'  '+t;if(!q){HIST.push([c||'nt',line]);if(HIST.length>3000)HIST.splice(0,HIST.length-3000);clearTimeout(histT);histT=setTimeout(()=>store.set('hist',HIST),800)}
+ if(q&&logQuiet)return;const l=$('#lg');if(!l)return;const d=document.createElement('div');d.className=c||'nt';d.textContent=line;l.appendChild(d);if(l.childElementCount>1500)l.firstChild.remove();if($('#lgFollow')&&$('#lgFollow').checked)l.scrollTop=l.scrollHeight}
+function track(dir,n){TR[dir]+=n;TR[dir+'F']++;TR.win.push([Date.now(),dir,n]);const lim=Date.now()-60000;while(TR.win.length&&TR.win[0][0]<lim)TR.win.shift()}
+function stKey(a,b,p){return hx(a)+'/'+hx(b)+(b===0x1f&&a!==0&&a!==0x0d&&p.length?'.'+hx(p[0]):'')}
+function stRec(a,b,p){if(a===0&&b===0x02)return;const k=stKey(a,b,p),v=p.map(hx).join(' '),o=ST.get(k);
+ if(!o){ST.set(k,{v,n:1,t:ts(),h:[]})}else{o.n++;if(o.v!==v){o.h.push([o.t,o.v]);if(o.h.length>8)o.h.shift();log('⚠ Cambió '+k+': '+o.v+'  →  '+v,'warn');o.v=v;o.chg=Date.now()}o.t=ts()}renderUnk()}
 const frame=(a,b,p=[])=>[0x41,0x54,a,b,p.length,...p,(-(p.length+p.reduce((x,y)=>x+y,0)))&0xff];
-async function send(a,b,p=[],q){if(!S.w)return;const f=frame(a,b,p.map(v=>v&0xff));log('→ '+f.map(hx).join(' '),'tx',q);try{await S.w.write(new Uint8Array(f))}catch(e){log('Error al enviar: '+e.message,'er')}}
-async function open(port){
+async function send(a,b,p=[],q){if(!S.w)return;const f=frame(a,b,p.map(v=>v&0xff));track('tx',f.length);log('→ '+f.map(hx).join(' ')+'   '+desc(a,b,p,'tx'),'tx',q);try{await S.w.write(new Uint8Array(f))}catch(e){log('Error al enviar: '+e.message,'er')}}
+let opening=false;
+async function open(port){if(opening||S.port)return;opening=true;try{
  await port.open({baudRate:115200});S.port=port;S.w=port.writable.getWriter();
  $('#pill').classList.add('ok');$('#pill span').textContent='Conectado';$('#con').textContent='Desconectar';$('#con').classList.remove('on');
  log('Conectado al equipo '+JSON.stringify(port.getInfo()));toast('Conectado al CM9950');
  readLoop();for(const m of [0x0b]){await send(0,m);await wait(160)}
- startPoll();
+ startPoll();}finally{opening=false}
 }
+window.__xbLink=(t,m)=>{if(t==='relink'){log('Se cortó el control ('+(m||'sin motivo')+'): reconectando desde Android…','er');$('#pill span').textContent='Reconectando…';$('#pill').classList.remove('ok')}else if(t==='relinked'){log('Reconectado','nt');$('#pill span').textContent='Conectado';$('#pill').classList.add('ok');send(0,0x0b)}};
 $('#con').onclick=async()=>{clearTimeout(reT);if(S.port){manual=true;await close();return}manual=false;
  try{await open(await navigator.serial.requestPort({allowedBluetoothServiceClassIds:[SPP]}))}catch(e){log('No se pudo conectar: '+e.message,'er');toast(e.message&&e.message.length<90?e.message:'No se pudo conectar');S.port=null}};
 async function close(){stopPoll();try{S.r&&await S.r.cancel()}catch(e){}try{S.w&&S.w.releaseLock()}catch(e){}try{await S.port.close()}catch(e){}
@@ -254,7 +264,7 @@ function parse(){for(;;){let i=-1;for(let k=0;k<S.buf.length-1;k++)if(S.buf[k]==
  const f=S.buf.slice(0,6+n);S.buf=S.buf.slice(6+n);const p=f.slice(5,5+n);
  if(((-(n+p.reduce((x,y)=>x+y,0)))&0xff)!==f[5+n]){log('Checksum inválido '+f.map(hx).join(' '),'er');continue}
  handle(f[2],f[3],p,f)}}
-function handle(a,b,p,f){S.last=Date.now();let note='',q=false,known=true;
+function handle(a,b,p,f){S.last=Date.now();track('rx',f.length);if(a===0&&b===0x02)TR.wd++;stRec(a,b,p);let note='',q=false,known=true;
  if(a===0&&b===0x02){if(!window.__XB_APK)send(0,0x02,[],true);note='watchdog';q=true}
  else if(a===0&&b===0x0b){if(S.fn!==p[0])setTimeout(readAll,200);S.fn=p[0];note='función '+fnName(p[0]);ui()}
  else if(a===0&&b===0x07){note='almacenamiento';q=true}
@@ -268,9 +278,8 @@ function handle(a,b,p,f){S.last=Date.now();let note='',q=false,known=true;
   else known=false}
  else if(a===0x0d&&b===0x14){S.sleep=p[0]?p[1]:0;note='apagado programado '+(p[0]?p[1]+' min':'no');q=true;ui()}
  else known=false;
- if(!known||(a===0&&[0x06,0x08,0x19,0x23].includes(b))){const k=hx(a)+'/'+hx(b),u=unknown.get(k)||{n:0};u.n++;u.p=p.map(hx).join(' ');unknown.set(k,u);renderUnk()}
  $('#sync').textContent='sincronizado '+new Date().toLocaleTimeString();
- log('← '+f.map(hx).join(' ')+(note?'   '+note:''),'rx',q);
+ log('← '+f.map(hx).join(' ')+'   '+(note||desc(a,b,p,'rx')),'rx',q);
 }
 async function readAll(){const c=S.fn;for(const x of [[0x1f,2]]){await send(c,x[0],x.slice(1),true);await wait(140)}}
 let pollT=null;
@@ -278,8 +287,8 @@ function startPoll(){stopPoll();readAll();pollT=null}
 function stopPoll(){clearInterval(pollT)}
 let manual=false,reT=null;
 async function autoRe(p,n=0){clearTimeout(reT);if(manual||S.port)return;if(n>=40){log('No pude reconectar. Tocá «Conectar al equipo».','er');return}
- $('#pill span').textContent='Reconectando…';reT=setTimeout(async()=>{if(manual||S.port)return;try{await open(p);log('Reconectado','nt')}catch(e){S.port=null;autoRe(p,n+1)}},n<5?2500:6000)}
-if(navigator.serial)navigator.serial.addEventListener('disconnect',()=>{if(S.port){const p=S.port;log('El equipo se desconectó: reconectando sola…','er');close().then(()=>autoRe(p))}});
+ $('#pill span').textContent='Reconectando…';reT=setTimeout(async()=>{if(manual||S.port)return;try{await open(p);log('Reconectado','nt')}catch(e){S.port=null;autoRe(p,n+1)}},n===0?800:n<5?2000:6000)}
+if(navigator.serial)navigator.serial.addEventListener('disconnect',e=>{if(S.port){const p=S.port;log('Se cortó el control ('+((e&&e.reason)||'sin motivo')+'): reconectando sola…','er');close().then(()=>autoRe(p))}});
 let dragging=false,vt=null;
 function setVol(v,now){v=Math.max(0,Math.min(cap,Math.min(S.max,Math.round(v))));if(S.vol!==null&&v===S.vol&&!now)return;S.vol=v;ui();clearTimeout(vt);vt=setTimeout(()=>send(S.fn,0x02,[S.max,v]),now?0:70)}
 const dial=$('#dial');
@@ -341,31 +350,63 @@ addEventListener('keydown',e=>{if(e.target.matches('input,select,textarea')||$('
  if(e.key==='ArrowUp'){e.preventDefault();setVol((S.vol||0)+1)}else if(e.key==='ArrowDown'){e.preventDefault();setVol((S.vol||0)-1)}
  else if(e.key==='m'||e.key==='M')$('#mute').click();else if(/^[1-9]$/.test(e.key)){const m=favList()[+e.key-1];if(m!==undefined)setMode(m)}});
 $('#tabs').onclick=e=>{const t=e.target.dataset.t;if(!t)return;$$('#tabs button').forEach(b=>b.classList.toggle('sel',b===e.target));['eq','dj','lab'].forEach(x=>$('#t-'+x).classList.toggle('hide',x!==t));if(t==='dj'&&window.__DJ&&!window.__djOn){window.__djOn=1;window.__DJ()}if(t==='eq')drawEq()};
-$('#t-lab').innerHTML='<style>.lab{display:grid;grid-template-columns:minmax(0,1.4fr) minmax(0,1fr);gap:14px}#lg{height:420px;overflow:auto;background:#07080a;border-radius:12px;padding:10px;font:12.5px/1.5 Consolas,monospace;white-space:pre-wrap}#lg .tx{color:#7fb8ff}#lg .rx{color:#7ee2a8}#lg .er{color:#ff7b7b}#lg .nt{color:#8d94a0}.unk{width:100%;border-collapse:collapse;font-size:13px}.unk td,.unk th{border-bottom:1px solid #2c2f36;padding:6px 4px;text-align:left;vertical-align:top}.unk td:last-child{font-family:Consolas,monospace;word-break:break-all}@media(max-width:900px){.lab{grid-template-columns:minmax(0,1fr)}}</style>'+
- '<div class="lab"><div class="card"><h2>Registro del protocolo <label class="lbl"><input type="checkbox" id="lgAll"> mostrar también sondeos</label></h2><div id="lg"></div><div class="row" style="margin-top:10px"><button id="lgCopy">Copiar registro</button><button id="lgClr">Limpiar</button></div></div>'+
- '<div style="display:grid;gap:14px;align-content:start"><div class="card"><h2>Enviar comando</h2><p class="lbl" style="margin:0 0 8px">Mayor, menor y datos en hex. Cabecera, largo y checksum se agregan solos.</p><div class="row"><input id="raw" class="mono" type="text" placeholder="07 1f 00" style="flex:1 1 180px"><button id="rawGo" class="on">Enviar</button></div></div>'+
- '<div class="card"><h2>Barrido de valores</h2><p class="lbl" style="margin:0 0 8px">Para descubrir luces y efectos DJ: manda el comando con cada valor del rango, uno cada 0,6 s, y mirá qué cambia en el equipo.</p><div class="row"><input id="swCmd" class="mono" type="text" placeholder="07 2a" style="width:110px"><input id="swFrom" class="mono" type="text" value="00" style="width:64px"><input id="swTo" class="mono" type="text" value="0f" style="width:64px"><button id="swGo">Barrer</button></div><div class="lbl" id="swNow" style="margin-top:6px"></div></div>'+
- '<div class="card"><h2>Escaneo de comandos</h2><p class="lbl" style="margin:0 0 8px">Prueba uno por uno los comandos de la función actual y de utilidades (uno cada 0,2 s) y lista los que contestan. Saltea los que ya sabemos que cambian volumen, silencio, modo, EQ o temporizador. Algunos comandos desconocidos pueden cambiar algo en el equipo: al terminar, la app te devuelve el volumen y el modo que tenías.</p><button id="scan">Escanear</button><div class="lbl" id="scanNow" style="margin-top:6px"></div></div>'+
- '<div class="card"><h2>Respuestas sin decodificar <small>pistas para luces y efectos</small></h2><table class="unk"><thead><tr><th>Cmd</th><th>Veces</th><th>Último dato</th></tr></thead><tbody id="unk"></tbody></table></div></div></div>';
-function renderUnk(){const t=$('#unk');if(t)t.innerHTML=[...unknown].map(([k,u])=>'<tr><td class="mono">'+k+'</td><td>'+u.n+'</td><td>'+u.p+'</td></tr>').join('')}
+const DOC=[
+ ['00/02','Watchdog','El equipo pregunta «¿seguís ahí?» cada ~2 s; la app contesta igual.','ok'],
+ ['00/0b','Función actual','Vacío = lectura. Responde la fuente (07 = Bluetooth).','ok'],
+ ['00/01','Cambiar función','Dato = código de fuente (07 BT, 40 USB, 81 FM…).','set'],
+ ['00/0a','Apagar equipo','Dato 00 = apagar.','set'],
+ ['00/06 · 00/08','Funciones del equipo','Lectura. Listas de capacidades.','ok'],
+ ['00/07','Almacenamiento','Lo informa el equipo solo (USB conectado o no).','ok'],
+ ['07/02','Volumen','Dato = máximo, valor (28 xx). ¡Vacío lo puede poner en 0!','risk'],
+ ['07/1d','Silencio','01 = silencio, 00 = sonido. ¡Vacío lo puede cambiar!','risk'],
+ ['07/1f 00 xx','Modo de sonido','00 + código de modo. Con solo «00» lee el modo.','set'],
+ ['07/1f 01 a b c','EQ del equipo','Graves, medios, agudos (−5 a +5). ¡«01» solo, sin valores, lo desarma!','risk'],
+ ['07/1f 02','Lista de modos','Lectura segura: qué modos soporta.','ok'],
+ ['07/2a','Efecto DJ del equipo','Primer dato = efecto (ff = apagado). ¡Vacío activa un efecto!','risk'],
+ ['07/03 · 07/1e','Nombre del modo','Lectura: trae el nombre en texto (p. ej. NATURAL).','ok'],
+ ['0d/14','Apagado programado','01 + minutos · 00 00 = cancelar.','set'],
+ ['0d/0c','Desconocido','Cambió durante el escaneo. Posible ajuste de sincronización de volumen. No tocar.','risk'],
+ ['07/31 · 07/32 · 07/44–49 · 83/3b–3c','Desconocidos','Respondieron en el escaneo. Sin documentar.','unk']];
+const DANGER_EMPTY={'07/02':1,'07/1d':1,'07/2a':1};
+function desc(a,b,p,dir){const k=hx(a)+'/'+hx(b);if(a===0&&b===0x02)return 'watchdog';if(a===0&&b===0x0b)return p.length?'función '+fnName(p[0]):'consulta función';
+ if(a!==0&&a!==0x0d&&b===0x02)return p.length>=2?'volumen '+p[1]+'/'+p[0]:'volumen (vacío ⚠)';if(a!==0&&a!==0x0d&&b===0x1d)return p.length?'silencio '+(p[0]?'sí':'no'):'silencio (vacío ⚠)';
+ if(a!==0&&a!==0x0d&&b===0x1f){if(!p.length)return 'EQ (vacío ⚠)';if(p[0]===0)return p.length>1?'modo '+mName(p[1]):'consulta modo';if(p[0]===1)return p.length>=4?'EQ '+p.slice(1,4).map(s8).join('/'):'EQ incompleto ⚠';if(p[0]===2)return 'lista de modos';return 'EQ sub '+hx(p[0])}
+ if(a!==0&&a!==0x0d&&b===0x2a)return p.length?'efecto DJ '+(p[0]===0xff?'apagado':hx(p[0])):'efecto DJ (vacío ⚠)';if(a===0x0d&&b===0x14)return p.length?(p[0]?'apagado en '+p[1]+' min':'apagado programado no'):'consulta temporizador';
+ if(a===0x0d&&b===0x0c)return 'ajuste desconocido 0d/0c';if(a===0&&b===0x01)return 'cambiar función a '+fnName(p[0]);if(a===0&&b===0x0a)return 'apagar equipo';const tx=ascii(p);return tx.length>2?'texto «'+tx+'»':'sin documentar'}
+const ascii=p=>p.map(b=>b>31&&b<127?String.fromCharCode(b):'').join('');
+$('#t-lab').innerHTML='<style>.lab{display:grid;grid-template-columns:minmax(0,1.4fr) minmax(0,1fr);gap:14px}#lg{height:440px;overflow:auto;background:#07080a;border-radius:12px;padding:10px;font:12px/1.5 Consolas,monospace;white-space:pre-wrap}#lg .tx{color:#7fb8ff}#lg .rx{color:#7ee2a8}#lg .er{color:#ff7b7b}#lg .warn{color:#f2b21b}#lg .nt{color:#8d94a0}#lg .old{opacity:.55}.unk,.doc{width:100%;border-collapse:collapse;font-size:13px}.unk td,.unk th,.doc td,.doc th{border-bottom:1px solid #2c2f36;padding:6px 4px;text-align:left;vertical-align:top}.unk td.v{font-family:Consolas,monospace;word-break:break-all}.unk tr.chg td{background:rgba(242,178,27,.12)}.tag{display:inline-block;padding:1px 7px;border-radius:6px;font-size:12px;font-weight:600;white-space:nowrap}.t-ok{background:#16351f;color:#7ee2a8}.t-set{background:#1d2a3d;color:#7fb8ff}.t-risk{background:#3d1a1d;color:#ff8a8f}.t-unk{background:#33301d;color:#f2d27b}.tr{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:8px}.tr div{background:var(--p2);border-radius:10px;padding:8px 10px}.tr b{display:block;font:700 22px "Barlow Condensed";font-variant-numeric:tabular-nums}.meter{height:10px;border-radius:5px;background:#2a2d33;overflow:hidden;margin-top:8px}.meter i{display:block;height:100%;width:0;background:linear-gradient(90deg,#2fb36a,#f2b21b 70%,#e3262f)}@media(max-width:900px){.lab{grid-template-columns:minmax(0,1fr)}.tr{grid-template-columns:repeat(2,minmax(0,1fr))}}</style>'+
+ '<div class="lab"><div style="display:grid;gap:14px;align-content:start"><div class="card"><h2>Registro del protocolo <small>se guarda entre sesiones (últimas 3000 líneas)</small></h2><div class="row" style="margin-bottom:8px"><label class="lbl"><input type="checkbox" id="lgAll"> mostrar watchdog y consultas</label><label class="lbl"><input type="checkbox" id="lgFollow" checked> seguir al final</label><input id="lgFind" type="text" placeholder="Filtrar (ej. 07 2a, Cambió, corte)" style="flex:1 1 160px"></div><div id="lg"></div><div class="row" style="margin-top:10px"><button id="lgCopy">Copiar registro</button><button id="lgDl">Descargar .txt</button><button id="lgClr">Borrar</button></div><p class="lbl" style="margin:8px 0 0">Colores: <span style="color:#7fb8ff">→ enviado</span> · <span style="color:#7ee2a8">← recibido</span> · <span style="color:#f2b21b">⚠ un valor del equipo cambió</span> · <span style="color:#ff7b7b">error o corte</span>. Cada línea dice qué significa el comando.</p></div>'+
+ '<div class="card"><h2>Estado del equipo <small>último valor de cada comando · amarillo = cambió</small></h2><table class="unk"><thead><tr><th>Cmd</th><th>Qué es</th><th>Valor</th><th>Antes</th></tr></thead><tbody id="unk"></tbody></table></div>'+
+ '<div class="card"><h2>Mapa del protocolo <small>lo que sabemos de cada comando</small></h2><table class="doc"><tbody>'+DOC.map(d=>'<tr><td class="mono">'+d[0]+'</td><td><b>'+d[1]+'</b><br><span class="lbl">'+d[2]+'</span></td><td><span class="tag t-'+d[3]+'">'+({ok:'seguro',set:'cambia ajuste',risk:'cuidado',unk:'desconocido'})[d[3]]+'</span></td></tr>').join('')+'</tbody></table></div></div>'+
+ '<div style="display:grid;gap:14px;align-content:start"><div class="card"><h2>Tráfico Bluetooth <small>último minuto</small></h2><div class="tr"><div><span class="lbl">Enviado</span><b id="trTx">0 B</b></div><div><span class="lbl">Recibido</span><b id="trRx">0 B</b></div><div><span class="lbl">Watchdog</span><b id="trWd">0</b></div></div><div class="meter"><i id="trBar"></i></div><p class="lbl" id="trTxt" style="margin:8px 0 0"></p></div>'+
+ '<div class="card"><h2>Enviar comando</h2><p class="lbl" style="margin:0 0 8px">Mayor, menor y datos en hex. Cabecera, largo y checksum se agregan solos. La app bloquea los envíos vacíos que sabemos que cambian el equipo.</p><div class="row"><input id="raw" class="mono" type="text" placeholder="07 1f 02" style="flex:1 1 180px"><button id="rawGo" class="on">Enviar</button></div></div>'+
+ '<div class="card"><h2>Barrido de valores</h2><p class="lbl" style="margin:0 0 8px">Para descubrir luces y efectos: manda el comando con cada valor del rango, uno cada 0,6 s. Anotá qué cambia en el equipo; el registro marca cada respuesta.</p><div class="row"><input id="swCmd" class="mono" type="text" placeholder="07 2a" style="width:110px"><input id="swFrom" class="mono" type="text" value="00" style="width:64px"><input id="swTo" class="mono" type="text" value="0f" style="width:64px"><button id="swGo">Barrer</button></div><div class="lbl" id="swNow" style="margin-top:6px"></div></div>'+
+ '<div class="card"><h2>Escaneo de comandos <span class="tag t-risk">bloqueado</span></h2><p class="lbl" style="margin:0 0 8px">El escaneo manda consultas vacías y el CM9950 toma varias como órdenes: activó un efecto y cambió el ajuste 0d/0c. Queda desactivado. Para habilitarlo, escribí ENTIENDO.</p><div class="row"><input id="scanOk" type="text" placeholder="ENTIENDO" style="width:130px"><button id="scan">Escanear</button></div><div class="lbl" id="scanNow" style="margin-top:6px"></div><div id="scanDiff" style="margin-top:8px"></div></div></div></div>';
+function renderUnk(){const t=$('#unk');if(!t)return;const now=Date.now();t.innerHTML=[...ST].sort((x,y)=>x[0]<y[0]?-1:1).map(([k,o])=>'<tr class="'+(o.chg&&now-o.chg<600000?'chg':'')+'"><td class="mono">'+k+'</td><td>'+descKey(k)+'<br><span class="lbl">'+o.n+' veces · '+o.t.slice(0,8)+'</span></td><td class="v">'+(o.v||'—')+'</td><td class="v">'+(o.h.length?o.h[o.h.length-1][1]:'')+'</td></tr>').join('')}
+function descKey(k){const m={'00/0b':'Función','00/06':'Funciones','00/08':'Flags','00/07':'Almacenamiento','07/02':'Volumen','07/1d':'Silencio','07/1f.00':'Modo','07/1f.01':'EQ equipo','07/1f.02':'Lista de modos','07/2a':'Efecto DJ','0d/14':'Temporizador','0d/0c':'Desconocido (no tocar)','07/03':'Estado + nombre','07/1e':'Nombre del modo'};return m[k]||'sin documentar'}
+setInterval(()=>{if(!$('#trTx'))return;let tx=0,rx=0;TR.win.forEach(w=>{if(w[1]==='tx')tx+=w[2];else rx+=w[2]});$('#trTx').textContent=tx+' B';$('#trRx').textContent=rx+' B';$('#trWd').textContent=TR.wd;
+ const bps=(tx+rx)/60,pct=bps/12000*100;$('#trBar').style.width=Math.min(100,Math.max(pct,.5))+'%';$('#trTxt').textContent=bps.toFixed(1)+' B/s en promedio · '+(pct<0.01?'menos de 0,01':pct.toFixed(2))+' % de lo que aguanta un enlace serie Bluetooth (~12 KB/s). '+(pct<5?'Carga despreciable.':'Carga alta.')},2000);
+const showHist=()=>{const l=$('#lg');if(!l)return;l.innerHTML='';const f=($('#lgFind').value||'').toLowerCase();HIST.forEach(([c,line])=>{if(f&&!line.toLowerCase().includes(f))return;const d=document.createElement('div');d.className=c+' old';d.textContent=line;l.appendChild(d)});l.scrollTop=l.scrollHeight};
+$('#lgFind').oninput=showHist;showHist();
 $('#lgAll').onchange=e=>logQuiet=!e.target.checked;
-$('#lgCopy').onclick=()=>navigator.clipboard.writeText($('#lg').innerText).then(()=>toast('Registro copiado'));
-$('#lgClr').onclick=()=>$('#lg').innerHTML='';
+$('#lgCopy').onclick=()=>navigator.clipboard.writeText(HIST.map(x=>x[1]).join('\n')).then(()=>toast('Registro copiado ('+HIST.length+' líneas)'));
+$('#lgDl').onclick=()=>{const a=document.createElement('a');a.href=URL.createObjectURL(new Blob([HIST.map(x=>x[1]).join('\r\n')],{type:'text/plain'}));a.download='registro-xboom-'+new Date().toISOString().slice(0,16).replace(/[:T]/g,'-')+'.txt';a.click()};
+$('#lgClr').onclick=()=>{HIST.length=0;store.set('hist',HIST);$('#lg').innerHTML='';toast('Registro borrado')};
 const hexs=s=>s.trim().split(/[\s,]+/).filter(Boolean).map(x=>parseInt(x,16));
-$('#rawGo').onclick=()=>{const b=hexs($('#raw').value);if(b.length<2||b.some(isNaN))return toast('Escribí al menos mayor y menor, ej.: 07 1f 00');send(b[0],b[1],b.slice(2))};
+$('#rawGo').onclick=()=>{const b=hexs($('#raw').value);if(b.length<2||b.some(isNaN))return toast('Escribí al menos mayor y menor, ej.: 07 1f 02');const k=hx(b[0]===0x0d||b[0]===0?b[0]:0x07)+'/'+hx(b[1]);
+ if(b.length===2&&(DANGER_EMPTY[k]||(b[0]!==0&&b[0]!==0x0d&&b[1]===0x1f)))return toast('Bloqueado: ese comando vacío cambia el equipo');if(b[0]!==0&&b[0]!==0x0d&&b[1]===0x1f&&b[2]===1&&b.length<6)return toast('Bloqueado: el EQ necesita 3 valores');
+ log('Envío manual desde el Laboratorio','nt');send(b[0],b[1],b.slice(2))};
 $('#raw').onkeydown=e=>{if(e.key==='Enter')$('#rawGo').click()};
-let sweeping=false;$('#swGo').onclick=async()=>{if(sweeping){sweeping=false;return}const c=hexs($('#swCmd').value),a=parseInt($('#swFrom').value,16),z=parseInt($('#swTo').value,16);if(c.length<2||isNaN(a)||isNaN(z))return toast('Completá comando y rango');sweeping=true;$('#swGo').textContent='Detener';
- for(let v=a;v<=z&&sweeping;v++){$('#swNow').textContent='Enviando '+c.map(hx).join(' ')+' '+hx(v);await send(c[0],c[1],[...c.slice(2),v]);await wait(600)}sweeping=false;$('#swGo').textContent='Barrer';$('#swNow').textContent='Barrido terminado'};
-let scanning=false,armed=false;$('#scan').onclick=async()=>{const B=$('#scan');if(scanning){scanning=false;return}if(!S.w)return toast('Conectá el equipo primero');
- if(!armed){armed=true;B.textContent='Tocá otra vez para empezar';B.classList.add('on');setTimeout(()=>{if(!scanning){armed=false;B.textContent='Escanear';B.classList.remove('on')}},4000);return}
- armed=false;scanning=true;B.textContent='Detener escaneo';const v0=S.vol,m0=S.mode,mx=S.max;let n=0;
- const SKIP={[S.fn]:[0x02,0x1d,0x1f,0x2a,0x4a],13:[0x09,0x14,0x19,0x1c,0x1d,0x1e,0x22]};
- log('Escaneo iniciado. Volumen y modo antes: '+v0+' · '+mName(m0),'nt');
+let sweeping=false;$('#swGo').onclick=async()=>{if(sweeping){sweeping=false;return}const c=hexs($('#swCmd').value),a=parseInt($('#swFrom').value,16),z=parseInt($('#swTo').value,16);if(c.length<2||isNaN(a)||isNaN(z))return toast('Completá comando y rango');sweeping=true;$('#swGo').textContent='Detener';log('Barrido iniciado: '+c.map(hx).join(' ')+' de '+hx(a)+' a '+hx(z),'warn');
+ for(let v=a;v<=z&&sweeping;v++){$('#swNow').textContent='Enviando '+c.map(hx).join(' ')+' '+hx(v);await send(c[0],c[1],[...c.slice(2),v]);await wait(600)}sweeping=false;$('#swGo').textContent='Barrer';$('#swNow').textContent='Barrido terminado';log('Barrido terminado','warn')};
+let scanning=false;$('#scan').onclick=async()=>{const B=$('#scan');if(scanning){scanning=false;return}if(!S.w)return toast('Conectá el equipo primero');if(($('#scanOk').value||'').trim().toUpperCase()!=='ENTIENDO')return toast('Escribí ENTIENDO para habilitar el escaneo');
+ scanning=true;B.textContent='Detener escaneo';const snap=new Map([...ST].map(([k,o])=>[k,o.v]));let n=0;
+ const SKIP={[S.fn]:[0x02,0x1d,0x1f,0x2a,0x4a],13:[0x09,0x0c,0x14,0x19,0x1c,0x1d,0x1e,0x22]};log('Escaneo iniciado ('+snap.size+' valores guardados para comparar)','warn');
  for(const a of [S.fn,0x0d]){for(let m=0;m<0x80&&scanning;m++){if((SKIP[a]||[]).includes(m))continue;n++;$('#scanNow').textContent='Probando '+hx(a)+'/'+hx(m)+' ('+n+')';await send(a,m,[]);await wait(200)}}
- scanning=false;B.textContent='Escanear';B.classList.remove('on');await wait(400);
- if(v0!==null&&S.vol!==v0){await send(S.fn,0x02,[mx,v0]);S.vol=v0;log('Volumen restaurado a '+v0,'nt')}
- if(m0!==null&&S.mode!==m0){await wait(150);await send(S.fn,0x1f,[0,m0]);S.mode=m0;log('Modo restaurado a '+mName(m0),'nt')}
- ui();$('#scanNow').textContent='Terminado: '+n+' comandos probados. Mirá la tabla de respuestas.';toast('Escaneo terminado');log('Escaneo terminado: revisá «Respuestas sin decodificar»')};
+ scanning=false;B.textContent='Escanear';await wait(500);const diff=[...snap].filter(([k,v])=>ST.get(k)&&ST.get(k).v!==v);
+ log('Escaneo terminado: '+n+' comandos, '+diff.length+' valores cambiaron','warn');
+ $('#scanDiff').innerHTML=diff.length?'<b>Valores que cambió el escaneo:</b>'+diff.map(([k,v])=>'<div class="row" style="margin-top:6px"><span class="mono">'+k+'</span><span class="lbl">'+v+' → '+ST.get(k).v+'</span><button data-rk="'+k+'" data-rv="'+v+'">Restaurar</button></div>').join(''):'<span class="lbl">Ningún valor conocido cambió.</span>';$('#scanNow').textContent='Terminado.'};
+$('#scanDiff').onclick=e=>{const k=e.target.dataset.rk;if(!k)return;const [ab,sub]=k.split('.');const [a,b]=ab.split('/').map(x=>parseInt(x,16));const v=hexs(e.target.dataset.rv);send(a,b,v);log('Restaurado '+k+' a '+e.target.dataset.rv,'warn');toast('Restaurado '+k)};
 $('#save').onclick=()=>{const esc=s=>JSON.stringify(s).replace(/</g,'\\x3c');const src='<!DOCTYPE html><html lang="es"><head>'+__HEAD+'</head><body>'+__BODY+'<scr'+'ipt>window.__HEAD='+esc(__HEAD)+';window.__BODY='+esc(__BODY)+';window.__APP='+__APP.toString()+';'+(window.__DJ?'window.__DJ='+__DJ.toString()+';':'')+'__APP();</scr'+'ipt></body></html>';
  const a=document.createElement('a');a.href=URL.createObjectURL(new Blob([src],{type:'text/html'}));a.download='XBOOM Pro.html';a.click();toast('Guardado en Descargas: abrilo con Chrome')};
 /* ---------- ecualizador pro del celular (15 bandas) ---------- */
@@ -414,7 +455,7 @@ $('#dSub').textContent=isPhone?'15 bandas · se aplica a todo lo que suena desde
 if(D.on)setTimeout(()=>dspOn(true),300)
 
 renderModes();renderUeq();renderScenes();ui();
-log('Listo. Tocá «Conectar al equipo».');
+log('── Sesión nueva · IGSERVICIO XBOOM 2.4 · '+(window.__XB_APK?'Android '+(window.XB.sdk?XB.sdk():''):'PC/web')+' · '+new Date().toLocaleDateString()+' ──','warn');log('Listo. Tocá «Conectar al equipo».');
 if(navigator.serial)navigator.serial.getPorts().then(ps=>{const p=ps.find(x=>(x.getInfo().bluetoothServiceClassId||'')===SPP)||ps[0];if(p){log('Reconectando con el equipo autorizado…');open(p).catch(e=>log('Reconexión automática falló: '+e.message+'. Tocá «Conectar al equipo».','er'))}});
 };
 
